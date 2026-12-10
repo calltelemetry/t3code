@@ -1000,8 +1000,15 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             // RPC responses bypass the pump. Reset after all earlier native notifications.
             if (
               !(yield* Queue.offer(connection.events, { type: "t3.extension_status_reset", reset }))
-            )
-              return yield* protocolError("Pi transport closed during status reset");
+            ) {
+              // The transport closed while this reset was being dispatched. The session is going
+              // away, so the reset is cancelled, not violated: surfacing a protocol error here
+              // turns an ordinary teardown into "Pi transport closed during status reset" on a
+              // turn that never started. Clear the pending reset and return; the caller's next
+              // request observes the closed transport on its own terms.
+              extensionStatusReset = null;
+              return;
+            }
             yield* Deferred.await(reset.ready);
             const result = yield* request(record, PI_SESSION_TIMEOUT_MS);
             if (recordField(result, "cancelled") === true) {
