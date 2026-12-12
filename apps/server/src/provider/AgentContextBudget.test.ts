@@ -60,6 +60,10 @@ import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { VcsStatusBroadcaster } from "../vcs/VcsStatusBroadcaster.ts";
 import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
 import { DocumentText } from "./DocumentText.ts";
+import {
+  PI_T3_DIRECT_TOOL_NAMES,
+  PI_T3_TOOL_NAME_PREFIX,
+} from "@t3tools/provider-core/server/mcpSession";
 import { EnvironmentThemeService } from "../environmentTheme.ts";
 import { ProviderRegistry } from "./ProviderRegistry.ts";
 import budget from "./agentContextBudget.json" with { type: "json" };
@@ -169,9 +173,28 @@ it.effect(
 it.effect("agent context matches the committed budget", () =>
   Effect.gen(function* () {
     const mcp = yield* McpServer.McpServer;
+    const piTools = mcp.tools
+      .filter(({ annotations }) => {
+        const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+        return (
+          enabledWhen !== McpInvocationContext.hiddenFromThreads &&
+          enabledWhen !== McpInvocationContext.linkedCallersOnly
+        );
+      })
+      .map(({ tool }) => ({
+        name: PI_T3_TOOL_NAME_PREFIX + tool.name,
+        description: tool.description,
+        parameters: tool.inputSchema,
+      }));
+    const piDirectTools = piTools.filter((tool) =>
+      PI_T3_DIRECT_TOOL_NAMES.some((name) => tool.name === PI_T3_TOOL_NAME_PREFIX + name),
+    );
     const measured = {
       claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
       codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
+      // Pi records only the declared T3 schemas in its first turn. The all-tool shape measured
+      // 66,074 B in a 2026-12-11 session transcript; this is the core set Pi declares eagerly.
+      piDirectToolSchemaBytes: utf8Bytes(JSON.stringify(piDirectTools)),
       // The model sees these fields. outputSchema and annotations are protocol metadata.
       mcpToolListJsonBytes: utf8Bytes(
         JSON.stringify(
@@ -193,6 +216,7 @@ it.effect("agent context matches the committed budget", () =>
       ),
     };
 
+    expect(piDirectTools).toHaveLength(PI_T3_DIRECT_TOOL_NAMES.length);
     expect(
       measured,
       "Set agentContextBudget.json to the measured values. Before you cut text to fit, run the evals that cover it (evals/README.md).",
