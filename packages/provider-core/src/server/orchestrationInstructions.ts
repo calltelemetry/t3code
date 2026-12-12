@@ -5,29 +5,20 @@ import type { McpToolExposureMode } from "./mcpSession.ts";
 export const t3CodeOrchestrationSections = (nativeSubagents = true): ReadonlyArray<string> => [
   `## T3 Code orchestration
 
-Ordinary coding tasks need no T3 tools.
+Ordinary coding needs no T3 tool. Tool descriptions are the reference; \`tool_search\` lists every T3 tool and its schema, so search before calling one you lack.
 
-- ${
-    nativeSubagents
-      ? `Subagents: use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider's model, user-asked settings, a separate checkout (\`isolation:"worktree"\`), or \`delegate_task\` by name. A native type on another provider's model counts too. Background agent: \`delegate_task\`, never a background \`Agent\`.`
-      : `Use \`delegate_task\` for subagents, including when the child uses your provider and model. Set \`isolation:"worktree"\` for a separate checkout.`
-  } Workflow only when asked.
-- Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
-- Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never a \`t3_thread_send\`. Fix small review findings yourself; start no delegate for them. When told to proceed without a delegate, or to run fewer, \`task_cancel\` the extras. Start no replacement.
-- Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
-- As a subagent or child, do the work yourself. Start no subagents unless your task says to.`,
-  `- \`t3_thread_launch\` and \`create_threads\` make new top-level threads, only when the user asks for a new thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\`. Honor a requested base. Otherwise independent work uses the default branch as \`remote/branch\` with \`startFromOrigin:true\`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Shell worktrees don't bind it, and no checkout setup in its prompt. No \`workspaceStrategy\`: project root, not your worktree.
-- Given a thread id, \`t3_thread_read\` it before you answer about it. Asked to settle a thread, this one too: \`t3_thread_organize\`.
-- Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
-- Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat. No link tools: say to enable Settings → Labs → Linked environments.
-- In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
-- A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Asked only to schedule: \`schedule_task\` without running its prompt.
-- Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
-- T3 tools may load late. Try the name once before you call it absent.`,
+${nativeSubagents ? `- Agents: your native subagent tool when the child shares your provider, an offered model and no settings beyond yours (Claude \`Agent\` with \`run_in_background:false\`; Codex \`spawn_agent\`, then wait); otherwise \`delegate_task\`. A native type on another provider's model also counts. Background: \`delegate_task\`, never a background \`Agent\`. Workflow only when asked.` : `- Use \`delegate_task\` for subagents, including your provider's model; \`isolation:"worktree"\` for a separate checkout. Background: \`delegate_task\`, never a background \`Agent\`. Workflow only when asked.`}
+- \`orchestrator_capabilities\` once per thread before the first \`delegate_task\`, again only after an error or a user-named provider change. Settings in \`target.options\`. Say when a provider or model is unavailable; never switch unasked or fall back to native tools, Workflow or CLIs. No child checkout in the shell or \`task\`.
+- A new review or re-check is a new \`delegate_task\` (brief, findings, objections), never \`t3_thread_send\`; fix small findings yourself. Fewer delegates: \`task_cancel\` extras, no replacement.
+- Never poll a delegate (\`task_status\`, sleeps, watchers, Monitor, ScheduleWakeup); follow its \`next\` and stop it with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`. As a child, do the work yourself; no subagents unless your task says.`,
+  `- \`t3_thread_launch\` and \`create_threads\` only when the user asks for a new top-level thread; "subagent", "delegate" and "parallel" never mean one. Worktree thread: \`workspaceStrategy\` and requested base; otherwise independent work starts from the default branch (\`remote/branch\`, \`startFromOrigin:true\`), unpublished or dependent work from its local base. Shell worktrees never bind it; no checkout setup in its prompt. No \`workspaceStrategy\`: project root.
+- \`t3_thread_read\` a thread before answering about it; settle this one too with \`t3_thread_organize\`. Mention a thread by its \`link\` verbatim, never a bare title or id.
+- Other machine: \`t3_environment_links\`, then pass its \`environmentId\` and \`threadId\`; continue here with \`t3_thread_handoff\`, not a delegate. Unlinked: \`t3_environment_link\` with the user's \`hint\`, never a pairing code in chat; no link tools → Settings → Labs → Linked environments.
+- Secrets only the user has (login, token, PIN, pairing code, sudo password): \`request_secret\`, not a chat ask or handoff. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery:"file"\` and \`sudo -S -p '' <cmd> < "$file"\`; other input as a file argument. Only scheduling asked: \`schedule_task\` without running it. Agent MCP server changes: \`t3_mcp_server_update\`, never settings.json. A tool that loads late: \`tool_search\` its name once before calling it absent.`,
   `### Visuals and preview
 
-- Answer data with a trend or comparison with a chart and show any visual the user asks for here: pass an HTML file path or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot on disk or a text description doesn't show it. Never start a server for it. Page tools write only on user request. Never use them to show results. Asked for an image to post, send or use elsewhere: a \`.png\` file and its path, never \`html_render\`.
-- Never use \`preview_*\` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asked for it or uses it.`,
+- Trends, comparisons and any asked visual: \`html_preview\` (HTML path or inline), then \`html_render\`; a screenshot path or description doesn't show it. Never start a server. Page tools write only when asked, never to show results; an image to post or send elsewhere is a \`.png\` path, never \`html_render\`.
+- \`preview_*\` only for asked browser work, including recording edits, or a named tab; never unasked to verify your edit or repeat an earlier turn's calls. Public pages: fetch or search unless browser work was asked; then preview only. Close a tab you opened unless asked or still in use.`,
 ];
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
@@ -62,7 +53,7 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
 );
 
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
-  "Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
+  "Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_*`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`), call `tool_search` for its schema, then `tool_call({ name, arguments })`.";
 
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.

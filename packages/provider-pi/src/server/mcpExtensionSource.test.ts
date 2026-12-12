@@ -239,17 +239,25 @@ describe("Pi MCP tool exposure", () => {
     const prompt = await start!({ systemPrompt: "Pi system prompt" }, discoveryContext);
     assert.include(prompt?.systemPrompt ?? "", "orchestrator_capabilities");
     assert.equal(bridge.servers.length, 0);
-    assert.equal(bridge.tools.length, 8);
+    assert.equal(bridge.tools.length, 16);
     const aliases = [
       "mcp__t3_code__orchestrator_capabilities",
       "mcp__t3_code__delegate_task",
       "mcp__t3_code__task_status",
+      "mcp__t3_code__task_cancel",
+      "mcp__t3_code__t3_thread_read",
+      "mcp__t3_code__t3_thread_wait",
+      "mcp__t3_code__t3_thread_send",
       "mcp__t3_code__preview_snapshot",
     ];
     const publicDirect = [
       "mcp__t3-code__orchestrator_capabilities",
       "mcp__t3-code__delegate_task",
       "mcp__t3-code__task_status",
+      "mcp__t3-code__task_cancel",
+      "mcp__t3-code__t3_thread_read",
+      "mcp__t3-code__t3_thread_wait",
+      "mcp__t3-code__t3_thread_send",
     ];
     assert.sameMembers(bridge.getActiveTools(), [
       "read",
@@ -266,6 +274,10 @@ describe("Pi MCP tool exposure", () => {
         ["mcp__t3-code__orchestrator_capabilities", "direct"],
         ["mcp__t3-code__delegate_task", "direct"],
         ["mcp__t3-code__task_status", "direct"],
+        ["mcp__t3-code__task_cancel", "direct"],
+        ["mcp__t3-code__t3_thread_read", "direct"],
+        ["mcp__t3-code__t3_thread_wait", "direct"],
+        ["mcp__t3-code__t3_thread_send", "direct"],
         ["mcp__t3-code__preview_snapshot", "deferred"],
       ],
     );
@@ -301,14 +313,39 @@ describe("Pi MCP tool exposure", () => {
       "mcp__t3-code__task_status",
       "tool_search",
       "mcp__t3-code__orchestrator_capabilities",
-      "mcp__t3-code__preview_snapshot",
+      "mcp__t3-code__task_cancel",
+      "mcp__t3-code__t3_thread_read",
+      "mcp__t3-code__t3_thread_wait",
+      "mcp__t3-code__t3_thread_send",
+      "mcp__t3_code__preview_snapshot",
     ]);
     await bridge.handlers.get("model_select")!(event, discoveryContext);
     assert.equal(
       bridge.tools.find((tool) => tool.name === "mcp__t3-code__preview_snapshot")?.exposure,
       "deferred",
     );
-    assert.include(bridge.getActiveTools(), "mcp__t3-code__preview_snapshot");
+    assert.notInclude(bridge.getActiveTools(), "mcp__t3-code__preview_snapshot");
+    assert.include(bridge.getActiveTools(), "mcp__t3_code__preview_snapshot");
+  });
+
+  it("serves a deferred tool once tool_search declares it", async () => {
+    // Pi's built-in tool_search loads a deferred schema through the active tool set
+    // (pi-coding-agent's tools/search docs); the bridge then executes the call.
+    const bridge = await loadMcpBridge({
+      modern: true,
+      toolSearchAvailable: true,
+      activatesOnRegistration: true,
+    });
+    const event = { systemPrompt: "" };
+    await bridge.handlers.get("session_start")!(event, discoveryContext);
+    assert.notInclude(bridge.getActiveTools(), "mcp__t3-code__preview_snapshot");
+    bridge.restoreActiveTools([...bridge.getActiveTools(), "mcp__t3-code__preview_snapshot"]);
+    const result = await bridge.callModelTool("mcp__t3-code__preview_snapshot", { depth: 2 });
+    assert.equal(result.content[0]?.text, "browser snapshot");
+    assert.deepEqual(JSON.parse(JSON.stringify(bridge.requests.at(-1))).params, {
+      name: "preview_snapshot",
+      arguments: { depth: 2 },
+    });
   });
 
   it("keeps Pi's canonical MCP tool names callable by the model without declaring them twice", async () => {
@@ -374,8 +411,8 @@ describe("Pi MCP tool exposure", () => {
     await bridge.handlers.get("session_tree")!(event, discoveryContext);
     assert.deepEqual(
       await unreachableCanonicalNames(),
-      ["mcp__t3_code__orchestrator_capabilities", "mcp__t3_code__delegate_task"],
-      "an alias stays callable while its direct public tool is off",
+      [],
+      "reconcile restores every core public tool after an older tree loadout",
     );
   });
 
@@ -392,7 +429,7 @@ describe("Pi MCP tool exposure", () => {
         await start!({ systemPrompt: "Pi system prompt" }, discoveryContext);
       }
       const publicTools = bridge.tools.filter((tool) => tool.name.startsWith("mcp__t3-code__"));
-      assert.equal(publicTools.length, 4);
+      assert.equal(publicTools.length, 8);
       assert.isTrue(
         publicTools.every((tool) => tool.exposure === undefined || tool.exposure === "direct"),
       );
@@ -400,7 +437,18 @@ describe("Pi MCP tool exposure", () => {
         bridge.tools
           .filter((tool) => tool.name.startsWith("mcp__t3_code__"))
           .map((tool) => tool.exposure),
-        mode === "legacy Pi" ? [] : ["model-only", "model-only", "model-only", "model-only"],
+        mode === "legacy Pi"
+          ? []
+          : [
+              "model-only",
+              "model-only",
+              "model-only",
+              "model-only",
+              "model-only",
+              "model-only",
+              "model-only",
+              "model-only",
+            ],
       );
       const tool = bridge.tools.find((tool) => tool.name === "mcp__t3-code__preview_snapshot");
       assert.isDefined(tool);

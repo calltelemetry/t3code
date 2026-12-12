@@ -89,6 +89,10 @@ export async function loadMcpBridge(
       description: "Check delegated work.",
       annotations: { readOnlyHint: false },
     },
+    { name: "task_cancel", description: "Cancel delegated work." },
+    { name: "t3_thread_read", description: "Read a thread." },
+    { name: "t3_thread_wait", description: "Wait for a thread run." },
+    { name: "t3_thread_send", description: "Message a thread." },
     { name: "preview_snapshot", description: "Inspect the collaborative browser." },
   ].map((tool) => ({
     ...tool,

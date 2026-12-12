@@ -16,6 +16,22 @@ export const MCP_TOOL_EXPOSURE_HEADER = "t3-tool-exposure";
 /** Sent on Codex's direct-only MCP registration so `tools/list` returns only its direct pair. */
 export const MCP_DIRECT_TOOLS_HEADER = "t3-direct-tools";
 export const CODEX_DIRECT_ONLY_T3_TOOLS = ["t3_thread_wait", "delegate_task"] as const;
+
+/** Pi's public name for a T3 MCP tool; its alias prefix replaces the second dash with an underscore. */
+export const PI_T3_TOOL_NAME_PREFIX = "mcp__t3-code__";
+/**
+ * Pi declares these up front, including completion gateways that drop calls to undeclared tools.
+ * Every other T3 tool is deferred: Pi's built-in `tool_search` loads its schema into the turn.
+ */
+export const PI_T3_DIRECT_TOOL_NAMES = [
+  "orchestrator_capabilities",
+  "delegate_task",
+  "task_status",
+  "task_cancel",
+  "t3_thread_read",
+  "t3_thread_wait",
+  "t3_thread_send",
+] as const;
 export const CODEX_DIRECT_ONLY_T3_TOOL_SET: ReadonlySet<string> = new Set(
   CODEX_DIRECT_ONLY_T3_TOOLS,
 );
