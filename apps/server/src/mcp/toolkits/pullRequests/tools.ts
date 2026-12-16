@@ -823,7 +823,12 @@ const MergePullRequestTool = Tool.make("pull_request_merge", {
     "Merge a PR. Refuses if the head moved from expectedHeadSha (headSha in pull_request_read).",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
-    expectedHeadSha: TrimmedNonEmptyString,
+    expectedHeadSha: Schema.optional(
+      TrimmedNonEmptyString.annotate({
+        description:
+          "Head to pin the merge to (headSha in pull_request_read). Default: the PR's current head, read for the merge policy.",
+      }),
+    ),
     method: Schema.optional(PullRequestMergeMethod),
     auto: Schema.optional(
       Schema.Boolean.annotate({
