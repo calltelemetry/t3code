@@ -56,6 +56,7 @@ import * as McpClientInput from "../../McpClientInput.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { threadNotFound } from "../../threadAccess.ts";
+import { checkMergePolicy } from "./mergePolicy.ts";
 import {
   type ListThreadPullRequestsResult,
   PullRequestBranchHasNoneError,
@@ -1471,12 +1472,36 @@ const make = Effect.gen(function* () {
     pull_request_merge: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const { target, ref } = yield* locate(input);
-        const stack = input.stack === true ? yield* stackMergeScope(ref, input) : {};
+        const headSha =
+          input.expectedHeadSha ??
+          (yield* pullRequests
+            .summary({ ...ref, allowStale: false })
+            .pipe(Effect.mapError(forgeFailure))).headSha;
+        if (headSha === undefined) {
+          return yield* new PullRequestForgeError({
+            detail: `Could not read PR #${ref.number}'s current head, so the merge policy cannot check it. Try again.`,
+          });
+        }
+        const policy = yield* checkMergePolicy({
+          fileSystem,
+          repo: target.repository,
+          number: target.number,
+          head: headSha,
+        });
+        if (!policy.ok) {
+          return yield* new PullRequestForgeError({ detail: policy.detail });
+        }
+        const stack =
+          input.stack === true
+            ? yield* stackMergeScope(ref, { expectedHeadSha: input.expectedHeadSha ?? headSha })
+            : {};
         yield* pullRequests
           .runAction({
             ...ref,
             action: input.auto === true ? "enable-auto-merge" : "merge",
-            expectedHeadSha: input.expectedHeadSha,
+            ...(input.expectedHeadSha === undefined
+              ? {}
+              : { expectedHeadSha: input.expectedHeadSha }),
             ...(input.method === undefined ? {} : { mergeMethod: input.method }),
             ...stack,
           })

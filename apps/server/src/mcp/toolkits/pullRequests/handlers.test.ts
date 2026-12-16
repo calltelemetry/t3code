@@ -1,3 +1,4 @@
+// @effect-diagnostics processEnvInEffect:off -- tests set the pinned merge-policy root and HOME for the child process.
 import {
   EnvironmentId,
   ProjectId,
@@ -26,6 +27,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { McpSchema, type Tool } from "effect/ai";
@@ -263,6 +265,65 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     );
   return { commands, guideRequests, call };
 });
+
+const MERGE_POLICY_RELATIVE_PATH = "tools/merge-precheck.mjs";
+
+const withEnvironment = <A, E, R>(
+  updates: Readonly<Record<string, string | undefined>>,
+  use: () => Effect.Effect<A, E, R>,
+) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const previous = new Map<string, string | undefined>();
+      for (const [name, value] of Object.entries(updates)) {
+        previous.set(name, process.env[name]);
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      return previous;
+    }),
+    use,
+    (previous) =>
+      Effect.sync(() => {
+        for (const [name, value] of previous) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }),
+  );
+
+const mergePolicyScript = (
+  logPath: string,
+  exitCode: number,
+  message = "",
+) => `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(logPath)}, JSON.stringify(process.argv.slice(2)));
+${message === "" ? "" : `process.stdout.write(${JSON.stringify(message)} + "\\n");\n`}process.exit(${exitCode});
+`;
+
+const withMergePolicy = <A, E, R>(
+  options: {
+    readonly root?: string;
+    readonly script?: string | null;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+  } = {},
+  use: (paths: { readonly root: string; readonly logPath: string }) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root =
+      options.root ?? (yield* fs.makeTempDirectoryScoped({ prefix: "t3-merge-policy-" }));
+    const logPath = path.join(root, "args.json");
+    if (options.script !== null) {
+      const script = options.script ?? mergePolicyScript(logPath, 0);
+      yield* fs.makeDirectory(path.join(root, "tools"), { recursive: true });
+      yield* fs.writeFileString(path.join(root, MERGE_POLICY_RELATIVE_PATH), script);
+    }
+    return yield* withEnvironment({ CT_META_ROOT: root, ...options.env }, () =>
+      use({ root, logPath }),
+    );
+  });
 
 describe("pull request toolkit handlers", () => {
   it.effect("refuses a credential without the pull-requests capability", () =>
@@ -919,19 +980,23 @@ describe("source control tools", () => {
   it.effect("merges pinned to the head the agent checked", () =>
     Effect.gen(function* () {
       const actions: Array<PullRequestActionInput> = [];
-      const harness = yield* makeHarness({
-        thread: branchThread,
-        pullRequests: {
-          runAction: (input) => Effect.sync(() => void actions.push(input)),
-          summary: () => Effect.succeed({ state: "open" } as never),
-        },
-      });
-      const result = yield* harness.call("pull_request_merge", {
-        expectedHeadSha: "abc123",
-        method: "squash",
-        auto: true,
-      });
-      expect(result).toMatchObject({ number: 42, state: "open" });
+      yield* withMergePolicy({}, () =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            thread: branchThread,
+            pullRequests: {
+              runAction: (input) => Effect.sync(() => void actions.push(input)),
+              summary: () => Effect.succeed({ state: "open" } as never),
+            },
+          });
+          const result = yield* harness.call("pull_request_merge", {
+            expectedHeadSha: "abc123",
+            method: "squash",
+            auto: true,
+          });
+          expect(result).toMatchObject({ number: 42, state: "open" });
+        }),
+      );
       expect(actions).toMatchObject([
         {
           number: 42,
@@ -940,7 +1005,249 @@ describe("source control tools", () => {
           mergeMethod: "squash",
         },
       ]);
-    }),
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("runs the merge policy for the exact PR head before merging unchanged", () =>
+    Effect.gen(function* () {
+      const actions: Array<PullRequestActionInput> = [];
+      yield* withMergePolicy({}, ({ logPath }) =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            thread: branchThread,
+            pullRequests: {
+              runAction: (input) => Effect.sync(() => void actions.push(input)),
+              summary: () => Effect.succeed({ state: "open" } as never),
+            },
+          });
+          const result = yield* harness.call("pull_request_merge", { expectedHeadSha: "abc123" });
+          expect(result).toMatchObject({ number: 42, state: "open" });
+          const fs = yield* FileSystem.FileSystem;
+          expect(JSON.parse(yield* fs.readFileString(logPath))).toEqual([
+            "--repo",
+            "t3tools/t3code",
+            "--number",
+            "42",
+            "--head",
+            "abc123",
+          ]);
+        }),
+      );
+      expect(actions).toEqual([
+        {
+          projectId: PROJECT_ID,
+          host: "github.com",
+          repository: "t3tools/t3code",
+          number: 42,
+          action: "merge",
+          expectedHeadSha: "abc123",
+        },
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refuses the merge with the policy's own message and exit code", () =>
+    Effect.gen(function* () {
+      const refusal =
+        "merge-precheck: refusing t3tools/t3code#42 at head abc123: [Customer Data Scrub] possible-secret: token in src/a.ts";
+      const actions: Array<PullRequestActionInput> = [];
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-merge-policy-" });
+      yield* fs.makeDirectory(path.join(root, "tools"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(root, MERGE_POLICY_RELATIVE_PATH),
+        mergePolicyScript(path.join(root, "args.json"), 2, refusal),
+      );
+      yield* withEnvironment({ CT_META_ROOT: root }, () =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            thread: branchThread,
+            pullRequests: {
+              runAction: (input) => Effect.sync(() => void actions.push(input)),
+              summary: () => Effect.succeed({ state: "open" } as never),
+            },
+          });
+          const error = yield* harness
+            .call("pull_request_merge", { expectedHeadSha: "abc123" })
+            .pipe(Effect.flip);
+          expect(error._tag).toBe("PullRequestForgeError");
+          expect(error.message).toContain(refusal);
+          expect(error.message).toContain("exit 2");
+        }),
+      );
+      expect(actions).toEqual([]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refuses an auto-merge arm before enable-auto-merge when the policy fails", () =>
+    Effect.gen(function* () {
+      const refusal =
+        "merge-precheck: refusing t3tools/t3code#42 at head abc123: [Linear Policy] R8";
+      const actions: Array<PullRequestActionInput> = [];
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-merge-policy-" });
+      yield* fs.makeDirectory(path.join(root, "tools"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(root, MERGE_POLICY_RELATIVE_PATH),
+        mergePolicyScript(path.join(root, "args.json"), 2, refusal),
+      );
+      yield* withEnvironment({ CT_META_ROOT: root }, () =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            thread: branchThread,
+            pullRequests: {
+              runAction: (input) => Effect.sync(() => void actions.push(input)),
+              summary: () => Effect.succeed({ state: "open" } as never),
+            },
+          });
+          const error = yield* harness
+            .call("pull_request_merge", { expectedHeadSha: "abc123", auto: true })
+            .pipe(Effect.flip);
+          expect(error._tag).toBe("PullRequestForgeError");
+          expect(error.message).toContain(refusal);
+        }),
+      );
+      expect(actions).toEqual([]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refuses when the policy script is missing, naming where it looked", () =>
+    Effect.gen(function* () {
+      const actions: Array<PullRequestActionInput> = [];
+      yield* withMergePolicy({ script: null }, ({ root }) =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            thread: branchThread,
+            pullRequests: {
+              runAction: (input) => Effect.sync(() => void actions.push(input)),
+              summary: () => Effect.succeed({ state: "open" } as never),
+            },
+          });
+          const error = yield* harness
+            .call("pull_request_merge", { expectedHeadSha: "abc123" })
+            .pipe(Effect.flip);
+          expect(error._tag).toBe("PullRequestForgeError");
+          expect(error.message).toContain("[merge-policy-unavailable]");
+          expect(error.message).toContain(root);
+          expect(error.message).toContain(MERGE_POLICY_RELATIVE_PATH);
+        }),
+      );
+      expect(actions).toEqual([]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refuses when neither CT_META_ROOT nor the pinned record resolves", () =>
+    Effect.gen(function* () {
+      const actions: Array<PullRequestActionInput> = [];
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dataHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-xdg-data-" });
+      const recordPath = path.join(dataHome, "calltelemetry", "ct-meta-root");
+      yield* withEnvironment({ CT_META_ROOT: undefined, XDG_DATA_HOME: dataHome }, () =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            thread: branchThread,
+            pullRequests: {
+              runAction: (input) => Effect.sync(() => void actions.push(input)),
+              summary: () => Effect.succeed({ state: "open" } as never),
+            },
+          });
+          const error = yield* harness
+            .call("pull_request_merge", { expectedHeadSha: "abc123" })
+            .pipe(Effect.flip);
+          expect(error._tag).toBe("PullRequestForgeError");
+          expect(error.message).toContain("[merge-policy-unavailable]");
+          expect(error.message).toContain("CT_META_ROOT");
+          expect(error.message).toContain(recordPath);
+        }),
+      );
+      expect(actions).toEqual([]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("resolves the policy root from the pinned ct-meta-root record", () =>
+    Effect.gen(function* () {
+      const actions: Array<PullRequestActionInput> = [];
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dataHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-xdg-data-" });
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-merge-policy-" });
+      const logPath = path.join(root, "args.json");
+      yield* fs.makeDirectory(path.join(root, "tools"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(root, MERGE_POLICY_RELATIVE_PATH),
+        mergePolicyScript(logPath, 0),
+      );
+      const recordPath = path.join(dataHome, "calltelemetry", "ct-meta-root");
+      yield* fs.makeDirectory(path.dirname(recordPath), { recursive: true });
+      yield* fs.writeFileString(recordPath, `${root}\n`);
+      yield* withEnvironment({ CT_META_ROOT: undefined, XDG_DATA_HOME: dataHome }, () =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            thread: branchThread,
+            pullRequests: {
+              runAction: (input) => Effect.sync(() => void actions.push(input)),
+              summary: () => Effect.succeed({ state: "open" } as never),
+            },
+          });
+          yield* harness.call("pull_request_merge", { expectedHeadSha: "abc123" });
+          expect(JSON.parse(yield* fs.readFileString(logPath))).toEqual([
+            "--repo",
+            "t3tools/t3code",
+            "--number",
+            "42",
+            "--head",
+            "abc123",
+          ]);
+        }),
+      );
+      expect(actions).toMatchObject([{ number: 42, action: "merge", expectedHeadSha: "abc123" }]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("runs the policy on the PR's current head when expectedHeadSha is omitted", () =>
+    Effect.gen(function* () {
+      const actions: Array<PullRequestActionInput> = [];
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-merge-policy-" });
+      const logPath = path.join(root, "args.json");
+      yield* fs.makeDirectory(path.join(root, "tools"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(root, MERGE_POLICY_RELATIVE_PATH),
+        mergePolicyScript(logPath, 0),
+      );
+      yield* withEnvironment({ CT_META_ROOT: root }, () =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            thread: branchThread,
+            pullRequests: {
+              runAction: (input) => Effect.sync(() => void actions.push(input)),
+              summary: () =>
+                Effect.succeed({
+                  state: "open",
+                  headBranch: "tools",
+                  baseBranch: "main",
+                  headSha: "feedface1234",
+                } as never),
+            },
+          });
+          yield* harness.call("pull_request_merge", {});
+          expect(JSON.parse(yield* fs.readFileString(logPath))).toEqual([
+            "--repo",
+            "t3tools/t3code",
+            "--number",
+            "42",
+            "--head",
+            "feedface1234",
+          ]);
+        }),
+      );
+      expect(actions).toMatchObject([{ number: 42, action: "merge" }]);
+      expect(actions[0]?.expectedHeadSha).toBeUndefined();
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("a stack merge pins every open layer up to the PR", () =>
@@ -954,54 +1261,58 @@ describe("source control tools", () => {
         ...(headSha === undefined ? {} : { headSha }),
         headBranch: `layer-${number}`,
       });
-      const harness = yield* makeHarness({
-        thread: branchThread,
-        pullRequests: {
-          stack: (_input, options) =>
-            options?.bypassCache !== true
-              ? Effect.die("a merge must not pin heads from the cache")
-              : Effect.succeed({
-                  id: "stack-1",
-                  number: 7,
-                  url: "https://github.com/acme/app/stacks/7",
-                  base: "main",
-                  layers: [
-                    layer(40, "merged", "aaa"),
-                    layer(41, "open", lowerHead),
-                    layer(42, "open", targetHead),
-                    layer(43, "open", "ddd"),
-                  ],
-                }),
-          runAction: (input) => Effect.sync(() => void actions.push(input)),
-          summary: () => Effect.succeed({ state: "merged" } as never),
-        },
-      });
-      yield* harness.call("pull_request_merge", { expectedHeadSha: "ccc", stack: true });
-      expect(actions).toMatchObject([
-        {
-          number: 42,
-          action: "merge",
-          stackNumber: 7,
-          expectedStackHeads: [
+      yield* withMergePolicy({}, () =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            thread: branchThread,
+            pullRequests: {
+              stack: (_input, options) =>
+                options?.bypassCache !== true
+                  ? Effect.die("a merge must not pin heads from the cache")
+                  : Effect.succeed({
+                      id: "stack-1",
+                      number: 7,
+                      url: "https://github.com/acme/app/stacks/7",
+                      base: "main",
+                      layers: [
+                        layer(40, "merged", "aaa"),
+                        layer(41, "open", lowerHead),
+                        layer(42, "open", targetHead),
+                        layer(43, "open", "ddd"),
+                      ],
+                    }),
+              runAction: (input) => Effect.sync(() => void actions.push(input)),
+              summary: () => Effect.succeed({ state: "merged" } as never),
+            },
+          });
+          yield* harness.call("pull_request_merge", { expectedHeadSha: "ccc", stack: true });
+          expect(actions).toMatchObject([
+            {
+              number: 42,
+              action: "merge",
+              stackNumber: 7,
+              expectedStackHeads: [
+                { number: 41, headSha: "bbb" },
+                { number: 42, headSha: "ccc" },
+              ],
+            },
+          ]);
+          const fullHead = "c0ffee1234567890abcdef1234567890abcdef12";
+          targetHead = fullHead;
+          yield* harness.call("pull_request_merge", { expectedHeadSha: "c0ffee1", stack: true });
+          expect(actions[1]?.expectedStackHeads).toEqual([
             { number: 41, headSha: "bbb" },
-            { number: 42, headSha: "ccc" },
-          ],
-        },
-      ]);
-      const fullHead = "c0ffee1234567890abcdef1234567890abcdef12";
-      targetHead = fullHead;
-      yield* harness.call("pull_request_merge", { expectedHeadSha: "c0ffee1", stack: true });
-      expect(actions[1]?.expectedStackHeads).toEqual([
-        { number: 41, headSha: "bbb" },
-        { number: 42, headSha: fullHead },
-      ]);
-      lowerHead = undefined;
-      const unpinned = yield* harness
-        .call("pull_request_merge", { expectedHeadSha: "ccc", stack: true })
-        .pipe(Effect.flip);
-      expect(unpinned._tag).toBe("PullRequestForgeError");
-      expect(actions).toHaveLength(2);
-    }),
+            { number: 42, headSha: fullHead },
+          ]);
+          lowerHead = undefined;
+          const unpinned = yield* harness
+            .call("pull_request_merge", { expectedHeadSha: "ccc", stack: true })
+            .pipe(Effect.flip);
+          expect(unpinned._tag).toBe("PullRequestForgeError");
+          expect(actions).toHaveLength(2);
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("re-running checks reopens a watch that saw its checks finish", () =>
